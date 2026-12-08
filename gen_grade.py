@@ -241,7 +241,7 @@ def render_tarefas(tasks, compile_check):
     linhas = ["TAREFAS = ["]
     for t in tasks:
         arquivos = arquivos_da_tarefa(t["files"])
-        nota_pts = "" if t["pontos_definido"] else "  ·  pontos nao definidos no MDX (usando default)"
+        nota_pts = "" if t["pontos_definido"] else "  ·  pontos não definidos no MDX (usando default)"
         linhas.append(f'  # {t["token"]} — arquivos: {t["files"]}{nota_pts}')
         linhas.append(
             f'  {{"token": {py_str(t["token"])}, "nome": {py_str(t["nome"])}, '
@@ -250,11 +250,11 @@ def render_tarefas(tasks, compile_check):
         linhas.append(f"      {MARCA_TODO}")
         if arquivos:
             # um `contem` por arquivo do `files`; r"\S" so exige que o arquivo exista e nao esteja vazio
-            linhas.append('      # ajuste o "padrao" (regex) de cada arquivo; r"\\S" = existe e nao esta vazio')
+            linhas.append('      # ajuste o "padrão" (regex) de cada arquivo; r"\\S" = existe e não está vazio')
             for arq in arquivos:
                 linhas.append(
                     f'      {{"tipo": "contem", "arquivo": {py_str(arq)}, '
-                    f'"padrao": r"\\S", "desc": {py_str(arq + " existe e nao esta vazio")}}},'
+                    f'"padrao": r"\\S", "desc": {py_str(arq + " existe e não está vazio")}}},'
                 )
         else:
             linhas.append(
@@ -279,11 +279,16 @@ Variaveis de ambiente:
 """
 import os, re, subprocess, tempfile, shutil, pathlib, sys, time
 
-MOTOR_VERSAO = 3  # >= 2: reporta o progresso de cada tarefa/check no stderr
+MOTOR_VERSAO = 4  # >= 2: reporta o progresso de cada tarefa/check no stderr
 
 REPO = os.environ.get("REPO_DIR", ".")
 STUDENT = os.environ.get("STUDENT", "grupo")
 GROUP = STUDENT.rsplit("/", 1)[-1]
+# URL do repo, para os links de commit no boletim (o gen_grade.py passa REPO_URL;
+# no GitHub Actions cai em GITHUB_SERVER_URL/GITHUB_REPOSITORY)
+REPO_URL = (os.environ.get("REPO_URL") or (
+    os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/") + "/" + os.environ["GITHUB_REPOSITORY"]
+    if os.environ.get("GITHUB_REPOSITORY") else "")).rstrip("/")
 
 # =====================================================================
 # Rubrica gerada automaticamente. Ajuste os `checks` conforme necessario.
@@ -365,6 +370,25 @@ def log(msg=""):
     print(msg, file=sys.stderr, flush=True)
 
 
+def cel(texto):
+    """Texto seguro para uma celula de tabela markdown."""
+    return str(texto).replace("|", "/").replace("`", "'").replace("\\n", " ")
+
+
+def commit_md(sha):
+    curto = f"`{sha[:7]}`"
+    return f"[{curto}]({REPO_URL}/commit/{sha})" if REPO_URL else curto
+
+
+def item_md(chk, ok):
+    """`[x]` `src/main.cpp` existe e nao esta vazio"""
+    desc = cel(chk.get("desc", chk["tipo"]))
+    arq = chk.get("arquivo")
+    if arq and arq in desc:
+        desc = desc.replace(arq, f"`{arq}`", 1)
+    return ("`[x]`" if ok else "`[ ]`") + " " + desc
+
+
 def main():
     linhas, total, total_max = [], 0.0, 0
     for tar in TAREFAS:
@@ -373,19 +397,19 @@ def main():
         sha, subj = commit_da_tarefa(tar["token"])
         if not sha:
             log(f"    sem commit iniciando com '{tar['token']}' -> 0 / {tar['pontos']}")
-            linhas.append(f"| {tar['token']} — {tar['nome']} | :x: sem commit | 0 / {tar['pontos']} |")
+            linhas.append(f"| **{tar['token']} — {cel(tar['nome'])}** | :x: sem commit | — | 0 / {tar['pontos']} |")
             continue
         log(f"    commit {sha[:7]} \\"{subj[:60]}\\"")
         if not tar["checks"]:
             log(f"    sem checks definidos -> 0 / {tar['pontos']}")
-            linhas.append(f"| {tar['token']} — {tar['nome']} | :warning: sem checks definidos | 0 / {tar['pontos']} |")
+            linhas.append(f"| **{tar['token']} — {cel(tar['nome'])}** | :warning: sem checks definidos {commit_md(sha)} | — | 0 / {tar['pontos']} |")
             continue
         tmp = tempfile.mkdtemp(prefix="wt-")
         add = git(["worktree", "add", "--detach", tmp, sha])
         if add.returncode != 0:
             log(f"    erro no checkout: {add.stderr.strip()[:120]} -> 0 / {tar['pontos']}")
             shutil.rmtree(tmp, ignore_errors=True)
-            linhas.append(f"| {tar['token']} — {tar['nome']} | :x: erro no checkout | 0 / {tar['pontos']} |")
+            linhas.append(f"| **{tar['token']} — {cel(tar['nome'])}** | :x: erro no checkout {commit_md(sha)} | — | 0 / {tar['pontos']} |")
             continue
         try:
             n = len(tar["checks"]); passou = 0; detalhes = []
@@ -400,23 +424,25 @@ def main():
                     log(f"    erro no check: {type(e).__name__}: {e}")
                 dt = time.monotonic() - t0
                 passou += 1 if ok else 0
-                detalhes.append(("[x] " if ok else "[ ] ") + chk["desc"])
+                detalhes.append(item_md(chk, ok))
                 log(f"    {'[x]' if ok else '[ ]'} {chk['desc']}" + (f"  ({dt:.0f}s)" if dt >= 1 else ""))
             pts = round(tar["pontos"] * passou / n, 2)
             total += pts
             estado = "OK" if passou == n else ("PARCIAL" if passou else "FALHOU")
             log(f"    -> {estado}  {pts} / {tar['pontos']}")
-            linhas.append(f"| {tar['token']} — {tar['nome']} | **{estado}** `{sha[:7]}` \\"{subj[:32].replace('|', '/')}\\" | {pts} / {tar['pontos']} |")
-            linhas.append(f"| | {' · '.join(detalhes)} | |")
+            linhas.append(f"| **{tar['token']} — {cel(tar['nome'])}** | **{estado}** {commit_md(sha)} \\"{cel(subj[:32])}\\" "
+                          f"| {'<br />'.join(detalhes)} | {pts} / {tar['pontos']} |")
         finally:
             git(["worktree", "remove", "--force", tmp])
             shutil.rmtree(tmp, ignore_errors=True)
 
     nota = round(10 * total / total_max, 2) if total_max else 0
     md = "\\n".join(
-        [f"# Boletim — {GROUP}", "",
-         f"**Nota: {nota} / 10**  ({total} de {total_max} pontos)", "",
-         "| Tarefa | Situacao | Pontos |", "|---|---|---|"] + linhas) + "\\n"
+        [f"# Boletim — {GROUP}", ""]
+        + ([f"Repositorio: [{GROUP}]({REPO_URL}) · [commits]({REPO_URL}/commits)", ""] if REPO_URL else [])
+        + [f"**Nota: {nota} / 10**  ({total} de {total_max} pontos)", "",
+           "| Tarefa | Situação | Itens de verificação | Pontos |",
+           "| :--- | :--- | :--- | :--- |"] + linhas) + "\\n"
 
     print(md)
     pathlib.Path("GRADE.md").write_text(md, encoding="utf-8")
@@ -457,7 +483,7 @@ def load_tarefas_from_py(path):
     raise ValueError(f"TAREFAS nao encontrado em {path}")
 
 
-MOTOR_ATUAL = 3  # mantenha igual ao MOTOR_VERSAO do ENGINE_HEADER
+MOTOR_ATUAL = 4  # mantenha igual ao MOTOR_VERSAO do ENGINE_HEADER
 
 
 def motor_antigo(path):
@@ -786,14 +812,14 @@ def clonar(dono, nome, destino, env):
 _ENV_BLOQUEADO = re.compile(r"TOKEN|SECRET|PASSWORD|^GIT_CONFIG_|^ACTIONS_|^GITHUB_(OUTPUT|STEP_SUMMARY|ENV|PATH)$", re.I)
 
 
-def rodar_grade(grade_py, repo_dir, student, saida, timeout, mostrar=True):
+def rodar_grade(grade_py, repo_dir, student, saida, timeout, mostrar=True, repo_url=""):
     """Roda o grade.py de um grupo. O stderr (progresso por tarefa/check) e repassado
     ao terminal linha a linha, enquanto roda; o stdout (boletim) vai para stdout.txt."""
     saida.mkdir(parents=True, exist_ok=True)
     for f in ("GRADE.md", "nota.csv"):
         (saida / f).unlink(missing_ok=True)
     env = {k: v for k, v in os.environ.items() if not _ENV_BLOQUEADO.search(k)}
-    env.update(REPO_DIR=str(repo_dir.resolve()), STUDENT=student,
+    env.update(REPO_DIR=str(repo_dir.resolve()), STUDENT=student, REPO_URL=repo_url,
                PYTHONIOENCODING="utf-8", PYTHONUTF8="1", PYTHONUNBUFFERED="1")
     estourou = threading.Event()
     ultimas = []
@@ -880,7 +906,10 @@ def escapar_mdx(texto):
     Necessario porque mensagens de commit dos alunos aparecem nos boletins."""
     partes = re.split(r"(`[^`\n]*`)", texto)
     for i in range(0, len(partes), 2):
-        partes[i] = partes[i].replace("{", "\\{").replace("}", "\\}").replace("<", "&lt;")
+        # <br /> das celulas de "Itens de verificacao" e mantido; o resto vira texto
+        partes[i] = "<br />".join(
+            p.replace("{", "\\{").replace("}", "\\}").replace("<", "&lt;")
+            for p in re.split(r"<br\s*/?>", partes[i]))
     return "".join(partes)
 
 
@@ -895,7 +924,7 @@ def gerar_mdx_geral(caminho, lab, dono, resumo_md, resultados, work):
         "draft: true",
         "---",
         "",
-        f":::info Rascunho\nGerado por gen_grade.py em {agora}. Com `draft: true`, esta pagina "
+        f":::info[Rascunho]\nGerado por gen_grade.py em {agora}. Com `draft: true`, esta pagina "
         "aparece em `npm start` mas nao entra no build de producao.\n:::",
         "",
         escapar_mdx(resumo_md).rstrip(),
@@ -908,11 +937,17 @@ def gerar_mdx_geral(caminho, lab, dono, resumo_md, resultados, work):
             linhas = escapar_mdx(grade.read_text(encoding="utf-8")).rstrip().splitlines()
             # rebaixa um nivel todos os titulos: '# Boletim' -> '## Boletim'
             linhas = [("#" + l) if re.match(r"#{1,5}\s", l) else l for l in linhas]
+            i = next((k for k, l in enumerate(linhas) if l.startswith("Repositorio: [")), None)
+            if i is None:   # motor antigo, sem REPO_URL
+                linhas[1:1] = ["", f"Repositorio: [{nome}]({x['repo_url']}) · [commits]({x['repo_url']}/commits)"]
+                i = 2
             if x["link"]:
-                linhas.insert(1, f"\n[ver no repositorio]({x['link']})")
+                linhas[i] += f" · [boletim publicado]({x['link']})"
             out += linhas + [""]
         else:
-            out += [f"## Boletim — {nome}", "", f":::danger\n{escapar_mdx(x['status'])}\n:::", ""]
+            out += [f"## Boletim — {nome}", "",
+                    f"Repositorio: [{nome}]({x['repo_url']}) · [commits]({x['repo_url']}/commits)", "",
+                    f":::danger\n{escapar_mdx(x['status'])}\n:::", ""]
     Path(caminho).parent.mkdir(parents=True, exist_ok=True)
     Path(caminho).write_text("\n".join(out), encoding="utf-8")
 
@@ -988,7 +1023,9 @@ def corrigir_lote(args, tasks):
     # 3) corrige um por um
     for r in repos:
         nome = r["name"]
-        res = {"repo": nome, "nota": "", "total": "", "total_max": "", "status": "", "link": ""}
+        repo_url = f"{_server_url()}/{args.corrigir}/{nome}"
+        res = {"repo": nome, "nota": "", "total": "", "total_max": "", "status": "", "link": "",
+               "repo_url": repo_url, "head": ""}
         resultados.append(res)
         print(f"\n▸ {nome}", file=sys.stderr)
 
@@ -1001,9 +1038,10 @@ def corrigir_lote(args, tasks):
             print(f"  ✗ {res['status']}", file=sys.stderr)
             continue
         head = _run(["git", "-C", str(clone), "rev-parse", "HEAD"]).stdout.strip() or "0000000"
+        res["head"] = head
 
         md, nota, erro = rodar_grade(grade_py, clone, f"{args.corrigir}/{nome}", work / "boletins" / nome,
-                                     args.timeout, mostrar=not args.quieto)
+                                     args.timeout, mostrar=not args.quieto, repo_url=repo_url)
         if erro:
             res["status"] = erro
             print(f"  ✗ {erro}", file=sys.stderr)
@@ -1029,19 +1067,22 @@ def corrigir_lote(args, tasks):
     for x in resultados:
         x["status"] = re.sub(r"\s+", " ", x["status"]).replace("|", "/").strip()
     work.mkdir(parents=True, exist_ok=True)
-    campos = ["repo", "nota", "total", "total_max", "status", "link"]
+    campos = ["repo", "nota", "total", "total_max", "status", "link", "repo_url", "head"]
     with open(work / "notas.csv", "w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=campos)
         w.writeheader()
         w.writerows(resultados)
 
     linhas = [f"# Autograde — {lab} ({args.corrigir})", "",
-              "| Repo | Nota | Pontos | Situacao |", "|---|---|---|---|"]
+              "| Repo | HEAD | Nota | Pontos | Situação |", "| :--- | :--- | :--- | :--- | :--- |"]
     for x in resultados:
-        repo_md = f"[{x['repo']}]({x['link']})" if x["link"] else x["repo"]
+        repo_md = f"[{x['repo']}]({x['repo_url']})"
+        head_md = (f"[`{x['head'][:7]}`]({x['repo_url']}/commit/{x['head']}) · [commits]({x['repo_url']}/commits)"
+                   if x["head"] else "—")
         pts = f"{x['total']} / {x['total_max']}" if x["total_max"] != "" else "—"
         nota_txt = x["nota"] if x["nota"] != "" else "—"
-        linhas.append(f"| {repo_md} | {nota_txt} | {pts} | {x['status']} |")
+        situacao = x["status"] + (f" · [boletim]({x['link']})" if x["link"] else "")
+        linhas.append(f"| {repo_md} | {head_md} | {nota_txt} | {pts} | {situacao} |")
     resumo = "\n".join(linhas) + "\n"
     (work / "RESUMO.md").write_text(resumo, encoding="utf-8")
     mdx_geral = Path(args.mdx_geral or work / f"{lab}-notas.mdx")
