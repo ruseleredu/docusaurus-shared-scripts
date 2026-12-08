@@ -279,7 +279,7 @@ Variaveis de ambiente:
 """
 import os, re, subprocess, tempfile, shutil, pathlib, sys, time
 
-MOTOR_VERSAO = 2  # >= 2: reporta o progresso de cada tarefa/check no stderr
+MOTOR_VERSAO = 3  # >= 2: reporta o progresso de cada tarefa/check no stderr
 
 REPO = os.environ.get("REPO_DIR", ".")
 STUDENT = os.environ.get("STUDENT", "grupo")
@@ -331,10 +331,19 @@ def commit_da_tarefa(token):
 
 
 def ler(arquivo, base):
+    """Texto do arquivo. Se `arquivo` for uma PASTA, junta o texto de todos os arquivos
+    dentro dela (recursivo), entao o padrao "existe e nao esta vazio" = pasta com algum arquivo nao vazio.
+    Devolve None se nao existir ou nao puder ser lido (no Windows, abrir uma pasta
+    como arquivo da PermissionError em vez de IsADirectoryError)."""
     p = pathlib.Path(base) / arquivo
     try:
+        if p.is_dir():
+            partes = [f.read_text(encoding="utf-8", errors="replace")
+                      for f in sorted(p.rglob("*"))
+                      if f.is_file() and ".git" not in f.relative_to(p).parts]
+            return "\\n".join(partes)
         return p.read_text(encoding="utf-8", errors="replace")
-    except FileNotFoundError:
+    except OSError:
         return None
 
 
@@ -384,7 +393,11 @@ def main():
                 if chk["tipo"] == "compila":
                     log("    ... compilando (pio run)")
                 t0 = time.monotonic()
-                ok = roda_check(chk, tmp)
+                try:
+                    ok = roda_check(chk, tmp)
+                except Exception as e:  # um check com problema nao derruba a correcao inteira
+                    ok = False
+                    log(f"    erro no check: {type(e).__name__}: {e}")
                 dt = time.monotonic() - t0
                 passou += 1 if ok else 0
                 detalhes.append(("[x] " if ok else "[ ] ") + chk["desc"])
@@ -444,8 +457,12 @@ def load_tarefas_from_py(path):
     raise ValueError(f"TAREFAS nao encontrado em {path}")
 
 
+MOTOR_ATUAL = 3  # mantenha igual ao MOTOR_VERSAO do ENGINE_HEADER
+
+
 def motor_antigo(path):
-    return "MOTOR_VERSAO" not in Path(path).read_text(encoding="utf-8")
+    m = re.search(r"^MOTOR_VERSAO\s*=\s*(\d+)", Path(path).read_text(encoding="utf-8"), re.M)
+    return m is None or int(m.group(1)) < MOTOR_ATUAL
 
 
 def atualizar_motor(path):
@@ -927,7 +944,7 @@ def corrigir_lote(args, tasks):
             return 1
 
     if motor_antigo(grade_py):
-        print(f"AVISO: {grade_py} usa um motor antigo, sem progresso por tarefa. "
+        print(f"AVISO: {grade_py} usa um motor antigo. "
               "Rode com --atualizar-motor para trocar o motor (os checks sao mantidos).", file=sys.stderr)
 
     # rubrica com TODO: corrige para teste, mas nao publica notas para os alunos
